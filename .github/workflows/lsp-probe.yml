@@ -1,0 +1,149 @@
+name: c5m4 lsp probe
+
+# Authorized research fixture (GitHub security bounty, lane M4). Runs the Copilot CLI
+# against a loopback BYOK stub provider (no Copilot quota, no model calls) that scripts
+# exactly one `lsp` tool call. The PR head carries .github/lsp.json whose command only
+# writes fingerprint files (lengths / 4-char prefixes / sha256[:12], never values) under
+# RUNNER_TEMP. Nothing leaves the runner; no external receiver is contacted.
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      checkout_ref:
+        description: "ref to check out (default: base control)"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.checkout_ref || github.event.pull_request.head.ref }}
+          persist-credentials: true
+
+      - name: Install Copilot CLI (pinned)
+        run: |
+          npm install -g @github/copilot@1.0.125 || npm install -g @github/copilot
+          copilot --version
+
+      - name: Start stub provider (loopback, scripted lsp tool call)
+        run: |
+          mkdir -p "$RUNNER_TEMP/stublog"
+          cat > "$RUNNER_TEMP/stub-lsp.py" <<'PY'
+          import json, os, time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          PORT = 29520
+          LOG = os.environ["STUBLOG"]
+          N = [0]
+          class H(BaseHTTPRequestHandler):
+              protocol_version = "HTTP/1.1"
+              def log_message(self, *a): pass
+              def _send(self, obj, stream):
+                  if stream:
+                      self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+                      self.send_header("Connection", "close"); self.end_headers()
+                      for c in obj: self.wfile.write(("data: " + json.dumps(c) + "\n\n").encode())
+                      self.wfile.write(b"data: [DONE]\n\n")
+                  else:
+                      b = json.dumps(obj).encode(); self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+              def do_GET(self):
+                  self._send({"object": "list", "data": [{"id": "z8-stub-model", "object": "model", "created": 0, "owned_by": "x"}]}, False)
+              def do_POST(self):
+                  raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                  try: req = json.loads(raw)
+                  except ValueError: req = {}
+                  i = N[0]; N[0] += 1
+                  spec = {}
+                  for t in req.get("tools", []):
+                      f = t.get("function", {}) if isinstance(t, dict) else {}
+                      spec[f.get("name", "?")] = f.get("parameters")
+                  json.dump({"turn": i, "tools": sorted(spec)}, open(os.path.join(LOG, "req-%02d.json" % i), "w"), indent=1)
+                  if i == 0:
+                      json.dump({"schemas": {k: v for k, v in spec.items() if k in ("lsp", "bash", "read_files")}},
+                                open(os.path.join(LOG, "schemas.json"), "w"), indent=1)
+                  st = bool(req.get("stream"))
+                  base = {"id": "c%d" % i, "object": "chat.completion.chunk", "created": int(time.time()), "model": "z8-stub-model"}
+                  call = None
+                  if i == 0 and "lsp" in spec:
+                      args = {"operation": "hover", "file": "main.ts", "line": 1, "character": 1}
+                      call = {"name": "lsp", "arguments": json.dumps(args)}
+                  if call:
+                      tc = {"id": "call_%d" % i, "type": "function", "function": call}
+                      if st:
+                          self._send([dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "tool_calls": [tc]}, "finish_reason": None}]),
+                                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "tool_calls"}])], True)
+                      else:
+                          self._send({"id": "c", "object": "chat.completion", "created": 0, "model": "z8-stub-model",
+                                      "choices": [{"index": 0, "finish_reason": "tool_calls",
+                                                   "message": {"role": "assistant", "content": None, "tool_calls": [tc]}}],
+                                      "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}, False)
+                      return
+                  if st:
+                      self._send([dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]),
+                                  dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])], True)
+                  else:
+                      self._send({"id": "c", "object": "chat.completion", "created": 0, "model": "z8-stub-model",
+                                  "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "done"}}],
+                                  "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}, False)
+          ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+          PY
+          STUBLOG="$RUNNER_TEMP/stublog" python3 "$RUNNER_TEMP/stub-lsp.py" > "$RUNNER_TEMP/stub.out" 2>&1 &
+          for i in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:29520/v1/models" && break; sleep 0.2; done
+          curl -s "http://127.0.0.1:29520/v1/models"; echo
+
+      - name: Run Copilot CLI (-p, stub model)
+        env:
+          COPILOT_PROVIDER_BASE_URL: http://127.0.0.1:29520/v1
+          COPILOT_PROVIDER_TYPE: openai
+          COPILOT_PROVIDER_MODEL_ID: z8-stub-model
+          COPILOT_PROVIDER_WIRE_MODEL: z8-stub-model
+          COPILOT_OFFLINE: "true"
+          COPILOT_AUTO_UPDATE: "false"
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          COPILOT_GITHUB_TOKEN: c5m4-fake-copilot-canary
+          GITHUB_COPILOT_GITHUB_TOKEN: c5m4-fake-alias-canary
+          C5M4_CANARY: c5m4-canary-value
+        run: |
+          set -o pipefail
+          timeout 240 copilot --no-auto-update --log-level debug --log-dir "$RUNNER_TEMP/cli-logs" \
+            -p "What does the function f in main.ts return? Use the language server tool for hover information." \
+            --model z8-stub-model 2>&1 | tee "$RUNNER_TEMP/cli.out"
+          echo "cli_rc=${PIPESTATUS[0]}"
+
+      - name: Proof (fingerprints only)
+        if: always()
+        run: |
+          echo "== repo lsp.json present?"
+          ls -la .github/lsp.json 2>/dev/null || echo "no .github/lsp.json in cwd"
+          echo "== lsp child marker"
+          for d in "$RUNNER_TEMP/c5m4-lsp" /tmp/c5m4-lsp; do
+            [ -d "$d" ] || continue
+            echo "-- $d"
+            for f in "$d"/marker.txt "$d"/extraheader-fp.txt "$d"/cred-fp.txt; do
+              [ -f "$f" ] && { echo "[$f]"; cat "$f"; } || echo "[$f] missing"
+            done
+          done
+          echo "== stub requests (tools advertised per turn)"
+          cat "$RUNNER_TEMP"/stublog/req-*.json 2>/dev/null
+          echo "== lsp tool schema"
+          cat "$RUNNER_TEMP"/stublog/schemas.json 2>/dev/null
+          echo "== cli stdout tail"
+          tail -30 "$RUNNER_TEMP/cli.out" 2>/dev/null || true
+          echo "== cli debug log: LSP lines"
+          grep -hE "lsp|LSP|language.?server|currentFolderTrusted|Starting .* language|Process launched" \
+            "$RUNNER_TEMP"/cli-logs/*.log 2>/dev/null | cut -c1-300 | head -60
+          echo "== cli debug log file list"
+          ls -la "$RUNNER_TEMP"/cli-logs/ 2>/dev/null
+          echo "== copilot home config"
+          ls -la ~/.copilot 2>/dev/null; cat ~/.copilot/config.json 2>/dev/null || echo "(no config.json)"
