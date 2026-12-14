@@ -14,6 +14,10 @@ on:
         description: "ref to check out (default: base control)"
         required: false
         default: "main"
+      export_tokens:
+        description: "export GH_TOKEN/GITHUB_TOKEN to the CLI step (false = ambient-only floor)"
+        required: false
+        default: "true"
 
 permissions:
   contents: read
@@ -109,8 +113,8 @@ jobs:
           COPILOT_PROVIDER_WIRE_MODEL: z8-stub-model
           COPILOT_OFFLINE: "true"
           COPILOT_AUTO_UPDATE: "false"
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ inputs.export_tokens != 'false' && github.token || '' }}
+          GITHUB_TOKEN: ${{ inputs.export_tokens != 'false' && github.token || '' }}
           COPILOT_GITHUB_TOKEN: c5m4-fake-copilot-canary
           GITHUB_COPILOT_GITHUB_TOKEN: c5m4-fake-alias-canary
           C5M4_CANARY: c5m4-canary-value
