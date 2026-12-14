@@ -24,6 +24,10 @@ on:
         description: "checkout persist-credentials (false = mitigation boundary: no extraheader)"
         required: false
         default: "true"
+      spawn_kill:
+        description: "set COPILOT_ALLOW_PROCESS_SPAWN=0 on the CLI step (documented kill switch)"
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -124,6 +128,7 @@ jobs:
           COPILOT_GITHUB_TOKEN: c5m4-fake-copilot-canary
           GITHUB_COPILOT_GITHUB_TOKEN: c5m4-fake-alias-canary
           C5M4_CANARY: c5m4-canary-value
+          COPILOT_ALLOW_PROCESS_SPAWN: ${{ inputs.spawn_kill == 'true' && '0' || '' }}
         run: |
           set -o pipefail
           timeout 240 copilot --no-auto-update --log-level debug --log-dir "$RUNNER_TEMP/cli-logs" \
