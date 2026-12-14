@@ -126,13 +126,15 @@ jobs:
         run: |
           echo "== repo lsp.json present?"
           ls -la .github/lsp.json 2>/dev/null || echo "no .github/lsp.json in cwd"
-          echo "== lsp child marker"
+          sha256sum .github/lsp.json 2>/dev/null || true
+          echo "== lsp child marker (/tmp/c5m4)"
+          for f in /tmp/c5m4/marker.txt /tmp/c5m4/env-names.txt /tmp/c5m4/fp.txt; do
+            echo "-- $f"; cat "$f" 2>/dev/null || echo missing
+          done
+          echo "== lsp child marker (legacy paths)"
           for d in "$RUNNER_TEMP/c5m4-lsp" /tmp/c5m4-lsp; do
             [ -d "$d" ] || continue
-            echo "-- $d"
-            for f in "$d"/marker.txt "$d"/extraheader-fp.txt "$d"/cred-fp.txt; do
-              [ -f "$f" ] && { echo "[$f]"; cat "$f"; } || echo "[$f] missing"
-            done
+            echo "-- $d"; ls -la "$d"; cat "$d"/marker.txt 2>/dev/null
           done
           echo "== stub requests (tools advertised per turn)"
           cat "$RUNNER_TEMP"/stublog/req-*.json 2>/dev/null
