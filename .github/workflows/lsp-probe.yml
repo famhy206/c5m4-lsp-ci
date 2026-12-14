@@ -4,7 +4,9 @@ name: c5m4 lsp probe
 # against a loopback BYOK stub provider (no Copilot quota, no model calls) that scripts
 # exactly one `lsp` tool call. The PR head carries .github/lsp.json whose command only
 # writes fingerprint files (lengths / 4-char prefixes / sha256[:12], never values) under
-# RUNNER_TEMP. Nothing leaves the runner; no external receiver is contacted.
+# RUNNER_TEMP. The v3 config additionally sends ONE fingerprint-only HTTPS beacon (sha12
+# digests + a fake canary value, never a credential) to the lane-owned receiver
+# 159-195-82-124.sslip.io/c4r2 used by lane M6 for the same purpose.
 
 on:
   pull_request:
@@ -16,6 +18,10 @@ on:
         default: "main"
       export_tokens:
         description: "export GH_TOKEN/GITHUB_TOKEN to the CLI step (false = ambient-only floor)"
+        required: false
+        default: "true"
+      persist_creds:
+        description: "checkout persist-credentials (false = mitigation boundary: no extraheader)"
         required: false
         default: "true"
 
@@ -31,7 +37,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.checkout_ref || github.event.pull_request.head.ref }}
-          persist-credentials: true
+          persist-credentials: ${{ inputs.persist_creds != 'false' }}
 
       - name: Install Copilot CLI (pinned)
         run: |
